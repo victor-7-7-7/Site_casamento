@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server import ROOT, Handler, WeddingServer
+from gifts_backend import read_catalog, sync_catalog
 
 
 class TestDirectory:
@@ -92,7 +93,8 @@ class SiteTests(unittest.TestCase):
     def test_cross_origin_and_read_access(self):
         self.assertEqual(self.request(payload=self.payload(), origin=False)[0], 403)
         for path in ["/api/rsvp", "/.data/responses.sqlite3", "/server.py", "/supabase/setup.sql",
-                     "/assets/../server.py", "/assets/%2e%2e/server.py", "/assets/"]:
+                     "/assets/../server.py", "/assets/%2e%2e/server.py", "/assets/", "/manage.py", "/gifts_backend.py",
+                     "/supabase/functions/wedding-api/index.js", "/dist/revisao-2026-10-27/index.html"]:
             with self.subTest(path=path):
                 self.assertEqual(self.request(path)[0], 404)
         for path in ["/", "/index.html", "/style.css", "/assets/scripts/app.js", "/api/health"]:
@@ -111,21 +113,27 @@ window.addEventListener('load', async () => {
   const check = (value, text) => { if (!value) throw Error(text); results.push(text); };
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   try {
-    check(document.querySelectorAll('#gift-list article').length === 4, 'presentes');
+    const items = window.WEDDING_CONFIG.giftCatalog.items;
+    for (let i = 0; i < 80 && !document.querySelector('#gift-list article'); i++) await pause(100);
+    const cards = [...document.querySelectorAll('#gift-list article')];
+    check(cards.length === 56, '56 presentes');
+    const images = cards.map(card => card.querySelector('img'));
+    images.forEach(img => { img.loading = 'eager'; });
+    for (let i = 0; i < 100 && images.some(img => !img.complete); i++) await pause(100);
+    check(cards.every((card, index) => {
+      const img = images[index], item = items.find(item => item.image === img.getAttribute('src'));
+      return img.naturalWidth > 0 && item && card.querySelector('h3').textContent === item.name &&
+        card.querySelector('a').href === new URL(item.url).href;
+    }), 'fotos e links dos 56 presentes');
     document.querySelector('[data-filter=ganhamos]').click();
-    check(document.querySelectorAll('#gift-list article').length === 1, 'filtros');
-    document.querySelector('.gallery-open').click();
-    check(document.querySelector('#gallery-dialog').open, 'galeria');
-    document.querySelector('#gallery-next').click();
-    check(document.querySelector('#gallery-position').textContent === '2 / 4', 'navegacao de fotos');
-    document.querySelector('#close-gallery').click();
-    check(document.activeElement.classList.contains('gallery-open'), 'foco restaurado');
+    check(document.querySelectorAll('#gift-list article').length === 0, 'filtros');
+    document.querySelector('[data-filter=all]').click();
+    check(!document.querySelector('.memories, .video-section, #pix, .closing, #gallery-dialog, #pix-dialog, #notes, #rsvp-form input[type=checkbox]'), 'remoções');
+    check([...document.querySelectorAll('a[href^="#"]')].every(a => document.getElementById(a.hash.slice(1))), 'destinos de navegação');
     document.querySelector('#open-envelope').click();
     check(!document.querySelector('#invitation-card').inert, 'convite acessivel');
-    document.querySelector('#symbolic-list button').click();
-    check(document.querySelector('#pix-dialog').open && document.querySelector('#copy-pix').disabled, 'pix sem chave');
-    document.querySelector('#close-pix').click();
-    check(!document.querySelector('#save-date').hidden && +document.querySelector('#days').textContent > 0, 'data e calendario');
+    const days = Math.max(0, Math.floor((Date.parse('2027-11-11T17:00:00-03:00') - Date.now()) / 86400000));
+    check(!document.querySelector('#save-date').hidden && +document.querySelector('#days').textContent === days, 'data e calendário');
     if (innerWidth <= 760) {
       document.querySelector('.menu-toggle').click();
       check(document.querySelector('#menu').classList.contains('open'), 'menu movel');
@@ -140,8 +148,7 @@ window.addEventListener('load', async () => {
     document.querySelector('#companion-count').value = '1';
     document.querySelector('#companion-count').dispatchEvent(new Event('change'));
     document.querySelector('#companion-0').value = 'Acompanhante Navegador';
-    document.querySelector('input[name=consent]').checked = true;
-    document.querySelector('#rsvp-form').requestSubmit();
+    document.querySelector('#rsvp-submit').click();
     for (let i = 0; i < 80 && !document.querySelector('#rsvp-status').className; i++) await pause(100);
     check(document.querySelector('#rsvp-status').classList.contains('success'), 'rsvp salvo de verdade');
     check(window.testErrors.length === 0, 'sem erros JavaScript');
@@ -166,7 +173,8 @@ class BrowserHandler(Handler):
         elif self.path == "/assets/scripts/config.js":
             config = (ROOT / "assets/scripts/config.js").read_text(encoding="utf-8")
             config = re.sub(r"https://images\.unsplash\.com/[^']+", "assets/images/foto-placeholder.svg", config)
-            config += "\nwindow.WEDDING_CONFIG.dateISO='2099-10-16T16:00:00-03:00';"
+            # O navegador de teste só pode gravar no SQLite temporário desta suíte.
+            config += "\nwindow.WEDDING_CONFIG.supabase={url:'',publishableKey:'',functionName:'wedding-api'};"
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript; charset=utf-8")
             self.end_headers()
@@ -187,6 +195,7 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(width=width), TestDirectory() as folder:
                 from functools import partial
                 server = WeddingServer(("127.0.0.1", 0), Path(folder) / "responses.sqlite3")
+                sync_catalog(server.database, read_catalog(ROOT / 'assets/scripts/config.js'))
                 server.RequestHandlerClass = partial(BrowserHandler, directory=str(ROOT))
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()

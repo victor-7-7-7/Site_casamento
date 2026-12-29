@@ -1,6 +1,7 @@
 """Site e RSVP local: python server.py (apenas biblioteca padrão)."""
 import argparse
 import json
+import mimetypes
 import os
 import re
 import sqlite3
@@ -12,6 +13,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
+
+from gifts_backend import initialize, public_catalog, reserve, GiftError
 
 ROOT = Path(__file__).resolve().parent
 
@@ -62,6 +65,7 @@ class WeddingServer(ThreadingHTTPServer):
                 companions TEXT NOT NULL, notes TEXT NOT NULL,
                 consent INTEGER NOT NULL CHECK(consent = 1),
                 UNIQUE(phone, normalized_name))""")
+        initialize(self.database)
         self.attempts = OrderedDict()
         self.rate_lock = threading.Lock()
         super().__init__(address, partial(Handler, directory=str(ROOT)))
@@ -84,6 +88,12 @@ class Handler(SimpleHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(10)
 
+    def guess_type(self, path):
+        # A leitura inicial do registro MIME do Windows pode bloquear a primeira
+        # resposta HTTP. O mapa padrão já cobre as mídias usadas pelo site.
+        suffix = Path(path).suffix.lower()
+        return self.extensions_map.get(suffix, mimetypes.types_map.get(suffix, "application/octet-stream"))
+
     def log_message(self, *args):
         pass  # Não registrar nomes, telefones ou conteúdo dos formulários.
 
@@ -105,6 +115,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
+        if path == "/api/gifts":
+            try:
+                return self.reply(200, public_catalog(self.server.database))
+            except sqlite3.Error:
+                return self.reply(503, {"error": "Lista temporariamente indisponível."})
         if path == "/api/health":
             return self.reply(200, {"service": "wedding-rsvp", "ready": True})
         if path in ("/", "/index.html", "/style.css") or path.startswith("/assets/"):
@@ -120,7 +135,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/rsvp":
+        route = urlsplit(self.path).path
+        if route not in ("/api/rsvp", "/api/reservations", "/api/purchases"):
             return self.reply(404, {"error": "Página não encontrada."})
         # JSON + origem exata impedem submissões por formulários de outros sites.
         allowed_origins = {f"http://localhost:{self.server.server_port}",
@@ -136,7 +152,13 @@ class Handler(SimpleHTTPRequestHandler):
             if not 0 < length <= 16384:
                 return self.reply(413, {"error": "Resposta muito grande ou vazia."})
             data = json.loads(self.rfile.read(length))
+            if route in ("/api/reservations", "/api/purchases"):
+                return self.reply(201, reserve(self.server.database, data, purchase=route == "/api/purchases"))
             full_name, phone, attending, companions, notes = validate(data)
+        except GiftError as error:
+            return self.reply(error.status, {"error": error.message})
+        except sqlite3.Error:
+            return self.reply(503, {"error": "Não foi possível salvar. Tente novamente."})
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Confira os campos e tente novamente."})
         try:

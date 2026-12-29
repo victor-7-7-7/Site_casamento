@@ -1,5 +1,5 @@
 -- Execute uma vez no SQL Editor de um novo projeto Supabase.
--- Configuração explícita de privilégios: visitantes inserem, nunca leem.
+-- Configuração explícita: respostas privadas, escrita somente pelo backend.
 begin;
 create table public.wedding_rsvps (
   id uuid primary key default gen_random_uuid(),
@@ -28,13 +28,9 @@ create table public.wedding_rsvps (
 );
 alter table public.wedding_rsvps enable row level security;
 revoke all on public.wedding_rsvps from public, anon, authenticated;
-grant usage on schema public to anon, authenticated;
-grant insert (full_name, phone, attending, companion_count, companions, notes, consent)
-  on public.wedding_rsvps to anon, authenticated;
+grant usage on schema public to service_role;
 grant all on public.wedding_rsvps to service_role;
-create policy wedding_submit_response on public.wedding_rsvps
-  for insert to anon, authenticated
-  with check (consent = true);
+-- Sem INSERT anônimo: usar a Edge Function de supabase/functions/wedding-api.
 comment on table public.wedding_rsvps is
   'Respostas privadas do casamento. Sem leitura, alteração ou exclusão pela API pública.';
 commit;
