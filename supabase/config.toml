@@ -1,0 +1,5 @@
+# Visitantes não fazem login: o handler valida apikey pública, origem, dados e frequência.
+# Esta função não oferece operações administrativas.
+[functions.wedding-api]
+verify_jwt = false
+entrypoint = "./functions/wedding-api/index.js"
